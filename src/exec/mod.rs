@@ -1,7 +1,8 @@
 //! Implementation of the main benchmarking loop
 
 use futures::channel::mpsc::{channel, Receiver, Sender};
-use futures::{pin_mut, Future, SinkExt, Stream, StreamExt};
+use futures::channel::oneshot;
+use futures::{pin_mut, Future, FutureExt, SinkExt, Stream, StreamExt};
 use itertools::Itertools;
 use pin_project::pin_project;
 use status_line::StatusLine;
@@ -147,8 +148,10 @@ const STATS_QUEUE_CAPACITY: usize = 16;
 /// - concurrency: the maximum number of pending workload calls
 /// - sampling: controls when to output workload statistics
 /// - progress: progress bar notified about each successful cycle
+/// - interrupted: completes when the user stops the run
 /// - out: the channel to receive workload statistics
 ///
+#[allow(clippy::too_many_arguments)]
 async fn run_stream(
     stream: impl Stream<Item = Instant> + std::marker::Unpin,
     workload: Workload,
@@ -156,6 +159,7 @@ async fn run_stream(
     concurrency: NonZeroUsize,
     sampling: Interval,
     progress: Arc<StatusLine<Progress>>,
+    interrupted: oneshot::Receiver<()>,
     mut out: Sender<Result<WorkloadStats>>,
 ) {
     let mut iter_counter = cycle_counter;
@@ -175,7 +179,7 @@ async fn run_stream(
         })
         .buffer_unordered(concurrency.get())
         .inspect(|_| progress.tick())
-        .take_until(ctrl_c())
+        .take_until(interrupted)
         .terminate_after_error()
         .chunks_aggregated(sample_size, sample_duration, Vec::new, |errors, result| {
             if let Err(e) = result {
@@ -215,6 +219,7 @@ fn spawn_stream(
     workload: Workload,
     iter_counter: BoundedCycleCounter,
     progress: Arc<StatusLine<Progress>>,
+    interrupted: oneshot::Receiver<()>,
 ) -> Receiver<Result<WorkloadStats>> {
     let (tx, rx) = channel(STATS_QUEUE_CAPACITY);
 
@@ -235,6 +240,7 @@ fn spawn_stream(
                     concurrency,
                     sampling,
                     progress,
+                    interrupted,
                     tx,
                 )
                 .await
@@ -248,6 +254,7 @@ fn spawn_stream(
                     concurrency,
                     sampling,
                     progress,
+                    interrupted,
                     tx,
                 )
                 .await
@@ -335,8 +342,24 @@ pub async fn par_execute(
     let deadline = BoundedCycleCounter::new(exec_options.duration, exec_options.cycle_range);
     let mut streams = Vec::with_capacity(thread_count);
     let mut stats = Recorder::start(rate, concurrency, keep_log, hdrh_writer);
+    // Each worker gets its own channel: polling tokio's `ctrl_c()` in every worker takes a lock
+    // they all share. The listener starts before the workers are set up, so it doesn't miss a
+    // Ctrl-C pressed meanwhile.
+    let (interrupts, interrupted): (Vec<_>, Vec<_>) =
+        (0..thread_count).map(|_| oneshot::channel()).unzip();
+    let (interrupt_watcher, _interrupt_watcher) = async move {
+        if ctrl_c().await.is_err() {
+            // Without a listener the run can't be interrupted; dropping the senders would stop it.
+            std::future::pending::<()>().await;
+        }
+        for interrupt in interrupts {
+            let _ = interrupt.send(());
+        }
+    }
+    .remote_handle();
+    tokio::spawn(interrupt_watcher);
 
-    for worker_id in 0..thread_count {
+    for (worker_id, interrupted) in interrupted.into_iter().enumerate() {
         let mut worker = workload.clone()?;
         worker
             .prepare_worker(worker_id as u64, thread_count as u64)
@@ -350,6 +373,7 @@ pub async fn par_execute(
             worker,
             deadline.share(),
             progress.clone(),
+            interrupted,
         );
         streams.push(s);
     }
@@ -438,6 +462,7 @@ mod test {
         use crate::exec::workload::{FnRef, Program, Workload};
         use crate::exec::{spawn_stream, STATS_QUEUE_CAPACITY};
         use crate::scripting::context::Context;
+        use futures::channel::oneshot;
         use futures::StreamExt;
         use rune::Source;
         use status_line::StatusLine;
@@ -502,6 +527,34 @@ mod test {
             assert!(latency.max() >= second.as_nanos() as u64);
         }
 
+        /// An interrupted worker stops at once, also while it waits for its next cycle.
+        #[tokio::test]
+        async fn interrupted_worker_stops() {
+            let (interrupt, interrupted) = oneshot::channel();
+            let progress = Progress::with_count("test".to_string(), 10);
+            let progress_opts = status_line::Options {
+                initially_visible: false,
+                ..Default::default()
+            };
+            let rx = spawn_stream(
+                NonZeroUsize::new(1).unwrap(),
+                Some(0.1),
+                None,
+                0.0,
+                Interval::Count(10),
+                test_workload(),
+                BoundedCycleCounter::new(Interval::Count(10), (0, i64::MAX)),
+                Arc::new(StatusLine::with_options(progress, progress_opts)),
+                interrupted,
+            );
+            // Let the worker start waiting for its first cycle
+            tokio::task::yield_now().await;
+            interrupt.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), rx.collect::<Vec<_>>())
+                .await
+                .expect("worker did not stop");
+        }
+
         /// A worker must keep issuing requests while the consumer does not read its stats,
         /// as long as they fit into the stats queue.
         /// With a single-slot queue all the workers stalled on any delay of the consumer.
@@ -517,6 +570,7 @@ mod test {
                 initially_visible: false,
                 ..Default::default()
             };
+            let (_interrupt, interrupted) = oneshot::channel();
             let rx = spawn_stream(
                 NonZeroUsize::new(1).unwrap(),
                 None,
@@ -526,6 +580,7 @@ mod test {
                 test_workload(),
                 BoundedCycleCounter::new(Interval::Count(cycles), (0, i64::MAX)),
                 Arc::new(StatusLine::with_options(progress, progress_opts)),
+                interrupted,
             );
             // NOTE: The worker task exits only after its last sample is sent,
             //       so it must finish without anybody reading the samples

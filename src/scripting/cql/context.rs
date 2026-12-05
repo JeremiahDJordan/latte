@@ -52,7 +52,10 @@ pub struct Context {
     pub start_time: TryLock<Instant>,
     // NOTE: 'session' is defined as optional for being able to test methods
     // which don't 'depend on'/'use' the 'session' object.
-    session: Option<Arc<Session>>,
+    // Each worker has its own outer Arc: every cycle clones the context, and a reference count
+    // shared by all the workers would bounce between their cores.
+    #[allow(clippy::redundant_allocation)]
+    session: Option<Arc<Arc<Session>>>,
     page_size: u64,
     statements: Arc<TryLock<HashMap<String, Arc<PreparedStatement>>>>,
     pub stats: Arc<TryLock<SessionStats>>,
@@ -114,7 +117,7 @@ impl Context {
         let data = Value::new(Object::new()).unwrap();
         Context {
             start_time: TryLock::new(Instant::now()),
-            session: session.map(Arc::new),
+            session: session.map(|s| Arc::new(Arc::new(s))),
             page_size,
             statements: Arc::new(TryLock::new(HashMap::new())),
             stats: Arc::new(TryLock::new(SessionStats::new())),
@@ -158,9 +161,19 @@ impl Context {
             .map_err(|e| LatteError::context_data_encode(&self.data, &e))?;
         let deserialized: Value = rmp_serde::from_slice(&serialized)?;
         Ok(Context {
-            session: self.session.clone(),
+            session: self.session.as_ref().map(|s| Arc::new(Arc::clone(&**s))),
             page_size: self.page_size,
-            statements: Arc::new(TryLock::new(self.statements.try_lock().unwrap().clone())),
+            // Each worker gets its own reference to each statement, like to the session.
+            statements: Arc::new(TryLock::new(
+                self.statements
+                    .try_lock()
+                    .unwrap()
+                    .iter()
+                    .map(|(key, statement)| {
+                        (key.clone(), Arc::new(PreparedStatement::clone(statement)))
+                    })
+                    .collect(),
+            )),
             stats: Arc::new(TryLock::new(SessionStats::default())),
             report_metadata: Arc::new(TryLock::new(
                 self.report_metadata.try_lock().unwrap().clone(),
@@ -467,7 +480,8 @@ impl Context {
                     .to_string(),
             )));
         }
-        let is_select_count = IS_SELECT_COUNT_QUERY.is_match(cql);
+        let is_select_count =
+            expected_rows_num_min.is_some() && IS_SELECT_COUNT_QUERY.is_match(cql);
         let mut all_pages_duration = Duration::ZERO;
         let mut paging_state = PagingState::start();
         let mut rune_rows = RuneVec::new();

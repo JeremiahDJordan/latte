@@ -559,13 +559,12 @@ impl Workload {
     /// Resets the internal statistic counters.
     pub fn take_stats(&self, end_time: Instant) -> WorkloadStats {
         let state = self.state.try_lock().unwrap().take(end_time);
-        let result = WorkloadStats {
+        WorkloadStats {
             start_time: state.start_time,
             end_time,
-            function_stats: state.fn_stats.clone(),
+            function_stats: state.fn_stats,
             session_stats: self.context().take_session_stats(),
-        };
-        result
+        }
     }
 }
 
