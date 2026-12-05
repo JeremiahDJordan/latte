@@ -272,6 +272,10 @@ pub async fn run(ctx, i) {
 }
 ```
 
+Results of prepared statements are decoded with the result metadata the server returned when they were
+prepared. Unless the server sends result metadata ids (protocol version 5, or ScyllaDB), statements prepared
+before a change of the columns they select must be prepared again.
+
 Query parameters can be bound and passed by names as well:
 
 ```rust

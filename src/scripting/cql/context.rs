@@ -298,10 +298,13 @@ impl Context {
     pub async fn prepare(&self, key: &str, cql: &str) -> Result<(), CassError> {
         match &self.session {
             Some(session) => {
-                let statement = session
+                let mut statement = session
                     .prepare(Statement::new(cql).with_page_size(self.page_size as i32))
                     .await
                     .map_err(|e| CassError::prepare_error(cql, e))?;
+                // Decode results with the metadata from the prepare, so on protocol v4 the server
+                // doesn't send it with every response (v5 does this by itself).
+                statement.set_use_cached_result_metadata(true);
                 self.statements
                     .try_lock()
                     .unwrap()
