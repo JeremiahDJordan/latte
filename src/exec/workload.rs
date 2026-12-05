@@ -490,6 +490,11 @@ impl Workload {
                     {
                         // don't stop on overload errors;
                         // they are being counted by the context stats anyways
+                        self.context
+                            .stats
+                            .try_lock()
+                            .unwrap()
+                            .store_error(&boxed_err);
                         state.operation_failed(function, duration);
                         return Ok((cycle, end_time));
                     }

@@ -41,6 +41,20 @@ impl SessionStats {
         self.row_count += row_count;
     }
 
+    /// Ends a request that `complete_request` won't record: a failed attempt, or a page before
+    /// the last.
+    pub fn discard_request(&mut self) {
+        self.queue_length -= 1;
+    }
+
+    /// Counts a request that failed after its retries.
+    pub fn store_error(&mut self, error: &impl std::fmt::Display) {
+        self.req_error_count += 1;
+        if self.req_error_count <= PRINT_RETRY_ERROR_LIMIT {
+            self.req_errors.insert(error.to_string());
+        }
+    }
+
     pub fn record_metric(&mut self, name: &str, value: f64) {
         // Called every cycle: avoid allocating the key on the hot path when the
         // metric already exists.

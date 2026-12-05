@@ -818,9 +818,9 @@ Errors during execution of a workload script are divided into three classes:
   immediately.
 - error return values – e.g. when the query execution returns an error result. Those take effect only when actually
   returned from the function (use `?` for propagating them up the call chain). All errors except Cassandra overload
-  errors terminate  
-  the benchmark immediately. Overload errors (e.g. timeouts) that happen during the main run phase are counted and
-  reported in the benchmark report.
+  errors terminate the benchmark immediately. Overload errors (timeouts, overloaded or unavailable nodes, lost
+  connections) are retried; those that remain after the retries during the main run phase are counted as failed
+  cycles and reported in the benchmark report.
 
 ### Other functions
 

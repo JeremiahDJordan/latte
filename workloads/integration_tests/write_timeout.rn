@@ -1,0 +1,13 @@
+// Every write times out on the server (ScyllaDB's USING TIMEOUT).
+pub async fn schema(ctx) {
+    ctx.execute("CREATE KEYSPACE IF NOT EXISTS latte_write_timeout WITH replication = {'class': 'NetworkTopologyStrategy', 'replication_factor': 1}").await?;
+    ctx.execute("CREATE TABLE IF NOT EXISTS latte_write_timeout.t (id bigint PRIMARY KEY, v bigint)").await?;
+}
+
+pub async fn prepare(ctx) {
+    ctx.prepare("write", "INSERT INTO latte_write_timeout.t (id, v) VALUES (?, ?) USING TIMEOUT 0ms").await?;
+}
+
+pub async fn run(ctx, i) {
+    ctx.execute_prepared("write", [i, i]).await?
+}

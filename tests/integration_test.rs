@@ -365,6 +365,8 @@ fn summary_stat(result: &CommandResult, label: &str) -> u64 {
     result
         .output
         .lines()
+        .skip_while(|line| !line.starts_with("SUMMARY STATS"))
+        .take_while(|line| !line.trim().is_empty())
         .find_map(|line| {
             let mut words = line.split_whitespace();
             if words.next() == Some(label) {
@@ -552,6 +554,39 @@ async fn test_latte_cql_protocol_version() {
                 .output
                 .contains("Invalid or unsupported protocol version: 5"),
         "no protocol version error:\n{}",
+        result.output
+    );
+}
+
+/// A request that still times out after its retries is a failed cycle: the run goes on and
+/// reports the error.
+#[tokio::test]
+#[ignore]
+async fn test_latte_cql_timed_out_requests_are_failed_cycles() {
+    let db = start_scylla().await.expect("Failed to start ScyllaDB");
+
+    let latte = LatteVariant::Cql;
+    let workload = workload_path("integration_tests/write_timeout.rn");
+    latte.schema(&db, &workload, &[]);
+
+    let result = latte.run(
+        &db,
+        &workload,
+        "20",
+        &["--retry-number=1", "--retry-interval=10ms"],
+    );
+    assert_latte_success(&result);
+    assert_eq!(summary_stat(&result, "Errors"), 20, "{}", result.output);
+    assert_eq!(summary_stat(&result, "Retries"), 20, "{}", result.output);
+    assert!(
+        result
+            .output
+            .split("\nERRORS ═")
+            .nth(1)
+            .is_some_and(|errors| {
+                errors.contains("Not enough nodes responded to the write request in time")
+            }),
+        "no write timeout in the reported errors:\n{}",
         result.output
     );
 }

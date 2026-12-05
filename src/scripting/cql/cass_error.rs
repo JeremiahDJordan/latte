@@ -5,7 +5,8 @@ use rune::alloc::fmt::TryWrite;
 use rune::runtime::{TypeInfo, VmResult};
 use rune::{vm_write, Any, Value};
 use scylla::errors::{
-    DeserializationError, ExecutionError, NewSessionError, PrepareError, RowsError,
+    DbError as ScyllaDbError, DeserializationError, ExecutionError, NewSessionError, PrepareError,
+    RequestAttemptError, RowsError,
 };
 use scylla::response::query_result::{FirstRowError, IntoRowsResultError};
 use scylla::value::ValueOverflow;
@@ -32,9 +33,10 @@ impl CassError {
             cql: cql.to_string(),
             params: rune_value_to_param_strings(params),
         };
-        let kind = match err {
-            ExecutionError::RequestTimeout(_) => CassErrorKind::Overloaded(query, err),
-            _ => CassErrorKind::QueryExecution(query, err),
+        let kind = if is_transient(&err) {
+            CassErrorKind::Overloaded(query, err)
+        } else {
+            CassErrorKind::QueryExecution(query, err)
         };
         CassError(kind)
     }
@@ -100,6 +102,8 @@ pub enum CassErrorKind {
     InvalidNumberOfQueryParams,
     InvalidQueryParamsObject(TypeInfo),
     Prepare(String, PrepareError),
+    /// A timeout, an overloaded or unavailable node, or a lost connection: worth retrying, and
+    /// counted as a failed cycle when the retries run out.
     Overloaded(QueryInfo, ExecutionError),
 
     QueryExecution(QueryInfo, ExecutionError),
@@ -310,6 +314,34 @@ impl Display for QueryInfo {
     }
 }
 
+/// Whether a later attempt of the request may succeed.
+pub fn is_transient(err: &ExecutionError) -> bool {
+    match err {
+        ExecutionError::RequestTimeout(_)
+        | ExecutionError::EmptyPlan
+        | ExecutionError::ConnectionPoolError(_) => true,
+        ExecutionError::LastAttemptError(e) => match e {
+            RequestAttemptError::UnableToAllocStreamId
+            | RequestAttemptError::BrokenConnectionError(_) => true,
+            RequestAttemptError::DbError(e, _) => matches!(
+                e,
+                ScyllaDbError::Unavailable { .. }
+                    | ScyllaDbError::Overloaded
+                    | ScyllaDbError::IsBootstrapping
+                    | ScyllaDbError::ReadTimeout { .. }
+                    | ScyllaDbError::WriteTimeout { .. }
+                    | ScyllaDbError::ReadFailure { .. }
+                    | ScyllaDbError::WriteFailure { .. }
+                    | ScyllaDbError::TruncateError
+                    | ScyllaDbError::ServerError
+                    | ScyllaDbError::RateLimitReached { .. }
+            ),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 pub type DbError = CassError;
 pub type DbErrorKind = CassErrorKind;
 
@@ -357,6 +389,27 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("with params [5, \"hello\"]"), "got: {msg}");
         assert!(!msg.contains("Missing interface environment"), "got: {msg}");
+    }
+
+    #[test]
+    fn test_only_transient_errors_are_overload_errors() {
+        let kind = |err| CassError::query_execution_error("q", None, err).0;
+        let db_error =
+            |e| ExecutionError::LastAttemptError(RequestAttemptError::DbError(e, String::new()));
+        assert!(matches!(
+            kind(ExecutionError::RequestTimeout(
+                std::time::Duration::from_secs(5)
+            )),
+            CassErrorKind::Overloaded(..)
+        ));
+        assert!(matches!(
+            kind(db_error(ScyllaDbError::Overloaded)),
+            CassErrorKind::Overloaded(..)
+        ));
+        assert!(matches!(
+            kind(db_error(ScyllaDbError::Invalid)),
+            CassErrorKind::QueryExecution(..)
+        ));
     }
 
     #[test]

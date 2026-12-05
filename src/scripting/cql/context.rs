@@ -1,4 +1,4 @@
-use super::cass_error::{CassError, CassErrorKind};
+use super::cass_error::{is_transient, CassError, CassErrorKind};
 use super::deserialize::RuneRow;
 use super::serialize::RuneQueryParams;
 use crate::config::{RetryInterval, ValidationStrategy};
@@ -489,8 +489,13 @@ impl Context {
             let (page, paging_state_response) = match rs {
                 Ok(result) => result,
                 Err(e) => {
-                    let current_error =
-                        CassError::query_execution_error(cql, params.as_ref(), e.clone());
+                    self.stats.try_lock().unwrap().discard_request();
+                    let current_error = CassError::query_execution_error(cql, params.as_ref(), e);
+                    if current_attempt_num == self.retry_number
+                        || !matches!(current_error.0, CassErrorKind::Overloaded(..))
+                    {
+                        return Err(current_error);
+                    }
                     handle_retry_error(self, current_attempt_num, current_error).await;
                     current_attempt_num += 1;
                     continue; // try again the same query
@@ -590,6 +595,7 @@ impl Context {
                     }
                 }
                 ControlFlow::Continue(new_paging_state) => {
+                    self.stats.try_lock().unwrap().discard_request();
                     paging_state = new_paging_state;
                     current_attempt_num = 0;
                     continue; // get next page
@@ -631,7 +637,7 @@ impl Context {
         match &self.session {
             Some(session) => {
                 let mut current_attempt_num = 0;
-                while current_attempt_num <= self.retry_number {
+                loop {
                     let start_time = self.stats.try_lock().unwrap().start_request();
                     let rs = session.batch(&batch, &batch_values).await;
                     let duration = Instant::now() - start_time;
@@ -644,16 +650,18 @@ impl Context {
                             return Ok(());
                         }
                         Err(e) => {
+                            self.stats.try_lock().unwrap().discard_request();
+                            if current_attempt_num == self.retry_number || !is_transient(&e) {
+                                return Err(CassError::query_execution_error("BATCH", None, e));
+                            }
                             let current_error = CassError(CassErrorKind::Error(format!(
                                 "batch execution failed: {e}"
                             )));
                             handle_retry_error(self, current_attempt_num, current_error).await;
                             current_attempt_num += 1;
-                            continue;
                         }
                     }
                 }
-                Err(CassError::query_retries_exceeded(self.retry_number))
             }
             None => Err(CassError(CassErrorKind::Error(
                 "'session' is not defined".to_string(),
