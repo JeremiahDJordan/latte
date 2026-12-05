@@ -70,6 +70,39 @@ pub struct DbConnectionConf {
     #[serde(default)]
     #[clap(long("tcp-reuse-address"))]
     pub tcp_reuse_address: bool,
+
+    /// Native protocol version: 4, or 5 (Apache Cassandra 4.0 and later)
+    #[serde(default)]
+    #[clap(long("protocol-version"), value_enum, default_value = "4")]
+    pub protocol_version: ProtocolVersion,
+}
+
+/// Native protocol version of the connections.
+#[derive(Clone, Copy, Default, Debug, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]
+pub enum ProtocolVersion {
+    #[default]
+    #[value(name = "4")]
+    V4,
+    #[value(name = "5")]
+    V5,
+}
+
+impl ProtocolVersion {
+    pub fn policy(&self) -> scylla::client::ProtocolVersionPolicy {
+        match self {
+            Self::V4 => scylla::client::ProtocolVersionPolicy::V4,
+            Self::V5 => scylla::client::ProtocolVersionPolicy::V5,
+        }
+    }
+}
+
+impl Display for ProtocolVersion {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::V4 => write!(f, "4"),
+            Self::V5 => write!(f, "5"),
+        }
+    }
 }
 
 /// Inclusive local port range, written as `LO..HI`.
@@ -294,7 +327,7 @@ mod tests {
 
     #[test]
     fn deserialize_without_port_range_fields() {
-        // Reports written before the options existed have neither field.
+        // Reports written before the options existed have none of these fields.
         let json = r#"{
             "count": 1,
             "user": "",
@@ -306,6 +339,7 @@ mod tests {
         let conf: DbConnectionConf = serde_json::from_str(json).unwrap();
         assert_eq!(conf.shard_aware_port_range, PortRange::default());
         assert!(!conf.tcp_reuse_address);
+        assert_eq!(conf.protocol_version, ProtocolVersion::V4);
     }
 
     #[test]

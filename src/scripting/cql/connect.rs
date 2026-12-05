@@ -81,6 +81,7 @@ pub async fn connect(conf: &ConnectionConf, client_id: &str) -> Result<Context, 
                 .with_application_version(get_version_info().latte_version)
                 .with_client_id(client_id.to_string()),
         )
+        .protocol_version(conf.db.protocol_version.policy())
         .default_execution_profile_handle(profile.into_handle());
     let port_range = conf
         .db

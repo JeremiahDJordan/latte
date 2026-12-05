@@ -625,6 +625,10 @@ impl Display for RunConfigCmp<'_> {
             self.line("TCP SO_REUSEADDR", "", |conf| {
                 conf.connection.db.tcp_reuse_address.to_string()
             }),
+            #[cfg(feature = "cql")]
+            self.line("Protocol version", "", |conf| {
+                conf.connection.db.protocol_version.to_string()
+            }),
             self.line("Concurrency", "req", |conf| {
                 Quantity::from(conf.concurrency)
             }),
@@ -1055,6 +1059,15 @@ mod tests {
         assert_eq!(
             config_value(&args, "TCP SO_REUSEADDR").as_deref(),
             Some("true")
+        );
+    }
+
+    #[test]
+    fn protocol_version_is_shown() {
+        assert_eq!(config_value(&[], "Protocol version").as_deref(), Some("4"));
+        assert_eq!(
+            config_value(&["--protocol-version", "5"], "Protocol version").as_deref(),
+            Some("5")
         );
     }
 }

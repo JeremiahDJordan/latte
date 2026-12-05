@@ -529,6 +529,33 @@ async fn test_latte_cql_binary_file_workload() {
     assert_has_throughput_metrics(&get_result);
 }
 
+/// ScyllaDB doesn't support native protocol v5, so it refuses `--protocol-version 5`.
+#[tokio::test]
+#[ignore]
+async fn test_latte_cql_protocol_version() {
+    let db = start_scylla().await.expect("Failed to start ScyllaDB");
+
+    let latte = LatteVariant::Cql;
+    latte.ensure_built();
+    let mut cmd = Command::new(latte.binary_path());
+    cmd.args([
+        "schema",
+        &workload_path("basic/write.rn"),
+        &latte.endpoint_arg(&db),
+    ])
+    .args(["--protocol-version", "5"])
+    .current_dir(env!("CARGO_MANIFEST_DIR"));
+    let result = run_command(cmd);
+    assert!(
+        !result.status.success()
+            && result
+                .output
+                .contains("Invalid or unsupported protocol version: 5"),
+        "no protocol version error:\n{}",
+        result.output
+    );
+}
+
 /// The `load` command gets its cycle count from `ctx.load_cycle_count`, which
 /// the workload's `prepare` function assigns inside the Rune VM. Regression
 /// test for https://github.com/scylladb/latte/issues/224, where that write
