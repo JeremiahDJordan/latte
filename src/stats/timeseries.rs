@@ -220,7 +220,7 @@ mod test {
     use assert_approx_eq::assert_approx_eq;
     use more_asserts::{assert_gt, assert_le};
     use rand::rngs::SmallRng;
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
     use rstest::rstest;
 
     #[test]

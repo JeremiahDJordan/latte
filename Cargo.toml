@@ -21,18 +21,18 @@ required-features = ["alternator"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 [dependencies]
 anyhow = "1.0"
-base64 = "0.22"
+base64 = "0.23"
 bytes = "1.11.1"
 rmp = "0.8"
 rmp-serde = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive", "cargo", "env"] }
-console = "0.15.0"
+console = "0.16"
 cpu-time = "1.0.0"
 futures = "0.3"
 hdrhistogram = "7.1.0"
 hytra = "0.1.2"
-itertools = "0.14"
+itertools = "0.15"
 jemallocator = "0.5"
 lazy_static = "1.4.0"
 metrohash = "1.0"
@@ -43,8 +43,8 @@ openssl = "0.10.80"
 humantime = "2"
 pin-project = "1.1"
 plotters = { version = "0.3", default-features = false, features = ["line_series", "svg_backend", "full_palette"] }
-rand = { version = "0.9.4", default-features = false, features = ["small_rng", "std", "thread_rng"] }
-rand_distr = "0.5"
+rand = { version = "0.10", default-features = false, features = ["std", "thread_rng"] }
+rand_distr = "0.6"
 regex = "1.5"
 rune = "0.14.2"
 rust_decimal = "1.36"
@@ -55,7 +55,7 @@ search_path = "0.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 status-line = "0.2.0"
-strum = { version = "0.26", features = ["derive"] }
+strum = { version = "0.28", features = ["derive"] }
 time = "0.3"
 thiserror = "2.0.0"
 # NOTE: Using tokio_unstable + enable_alt_timer() to work around the timer performance
@@ -70,7 +70,7 @@ try-lock = "0.2.3"
 url = { version = "2.5", optional = true }
 uuid = { version = "1.1", features = ["v4"] }
 walkdir = "2"
-aws-sdk-dynamodb = { version = "1.124.0", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
+aws-sdk-dynamodb = { version = ">=1.124.0, <1.131", default-features = false, features = ["default-https-client", "rt-tokio"], optional = true }
 aws-config = { version = "1.8.16", optional = true }
 alternator-client = { version = "1.0.0", optional = true }
 
@@ -83,11 +83,11 @@ cargo-lock = "11.0.0"
 [dev-dependencies]
 assert_approx_eq = "1"
 tempfile = "3"
-rstest = "0.22"
+rstest = "0.29"
 tokio = { version = "1.54.1", features = ["rt", "test-util", "macros"] }
-testcontainers = "0.27"
+testcontainers = "0.28"
 lz4_flex = "0.14"
-zstd = "0.13"
+zstd = "0.14"
 reqwest = { version = "0.13", default-features = false }
 
 [features]

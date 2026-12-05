@@ -1,7 +1,7 @@
 use crate::stats::Mean;
 use hdrhistogram::Histogram;
 use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
+use rand::{Rng, RngExt, SeedableRng};
 use serde::{Deserialize, Serialize};
 use strum::{EnumCount, EnumIter, IntoEnumIterator};
 
@@ -217,7 +217,7 @@ mod test {
     use crate::stats::percentiles::{Percentile, Percentiles};
     use assert_approx_eq::assert_approx_eq;
     use hdrhistogram::Histogram;
-    use rand::Rng;
+    use rand::RngExt;
     use rand_distr::Uniform;
 
     #[test]

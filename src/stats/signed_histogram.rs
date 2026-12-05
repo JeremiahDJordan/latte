@@ -173,7 +173,7 @@ mod test {
     use super::*;
     use crate::stats::percentiles::{Percentile, Percentiles};
     use assert_approx_eq::assert_approx_eq;
-    use rand::{Rng, SeedableRng};
+    use rand::{RngExt, SeedableRng};
     use strum::IntoEnumIterator;
 
     /// Records a signed integer magnitude into the two-store histogram.

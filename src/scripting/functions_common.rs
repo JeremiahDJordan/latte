@@ -6,7 +6,7 @@ use chrono::Utc;
 use metrohash::MetroHash64;
 use rand::distr::Distribution;
 use rand::rngs::SmallRng;
-use rand::{Rng, SeedableRng};
+use rand::{RngExt, SeedableRng};
 use rand_distr::{Normal, Uniform};
 use rune::macros::{quote, MacroContext, TokenStream};
 use rune::parse::Parser;
