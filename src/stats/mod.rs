@@ -282,7 +282,7 @@ impl Sample {
 
             for fs in &s.function_stats {
                 cycle_count += fs.call_count;
-                cycle_error_count = fs.error_count;
+                cycle_error_count += fs.error_count;
                 cycle_latency.add(&fs.call_latency);
                 cycle_latency_per_fn
                     .entry(fs.function.name.clone())
@@ -708,6 +708,30 @@ mod test {
             run_metadata: std::collections::HashMap::new(),
             log: Vec::new(),
         }
+    }
+
+    #[test]
+    fn sample_counts_the_errors_of_every_function_and_worker() {
+        use crate::exec::workload::{FnRef, FnStats, WorkloadStats};
+        let start_time = std::time::Instant::now();
+        let fn_stats = |name: &str, errors: u64| {
+            let mut stats = FnStats::new(FnRef {
+                name: name.to_string(),
+                hash: rune::Hash::new(name.len() as u64),
+            });
+            stats.call_count = 10;
+            stats.error_count = errors;
+            stats
+        };
+        let worker = |errors: [u64; 2]| WorkloadStats {
+            start_time,
+            end_time: start_time,
+            function_stats: vec![fn_stats("read", errors[0]), fn_stats("write", errors[1])],
+            session_stats: Default::default(),
+        };
+        let sample = super::Sample::new(start_time, &[worker([1, 2]), worker([3, 4])]);
+        assert_eq!(sample.cycle_count, 40);
+        assert_eq!(sample.cycle_error_count, 10);
     }
 
     #[test]
