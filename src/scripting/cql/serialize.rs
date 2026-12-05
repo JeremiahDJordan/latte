@@ -127,18 +127,27 @@ fn serialize_rune_cell(
     typ: &ColumnType,
     writer: &mut RowWriter<'_>,
 ) -> Result<(), SerializationError> {
-    // A byte string bound to a float vector column is written straight to
-    // the cell (packed little-endian in, wire byte order out), without
-    // materializing per-element values. Nested occurrences (e.g. inside a
-    // list column) take the to_scylla_value path below instead.
-    if let Ok(b) = v.borrow_ref::<rune::runtime::Bytes>() {
-        if let ColumnType::Vector {
+    match typ {
+        // A string bound to a text column is written straight to the cell, without a copy.
+        ColumnType::Native(NativeType::Text | NativeType::Ascii) => {
+            if let Ok(s) = v.borrow_ref::<rune::alloc::String>() {
+                writer
+                    .make_cell_writer()
+                    .set_value(s.as_bytes())
+                    .map_err(SerializationError::new)?;
+                return Ok(());
+            }
+        }
+        // A byte string bound to a float vector column is written straight to
+        // the cell (packed little-endian in, wire byte order out), without
+        // materializing per-element values. Nested occurrences (e.g. inside a
+        // list column) take the to_scylla_value path below instead.
+        ColumnType::Vector {
             typ: elem_typ,
             dimensions,
             ..
-        } = typ
-        {
-            if matches!(elem_typ.as_ref(), ColumnType::Native(NativeType::Float)) {
+        } if matches!(elem_typ.as_ref(), ColumnType::Native(NativeType::Float)) => {
+            if let Ok(b) = v.borrow_ref::<rune::runtime::Bytes>() {
                 check_packed_float_len(b.len(), *dimensions as usize, typ)
                     .map_err(|e| SerializationError::new(*e))?;
                 let mut payload = Vec::with_capacity(b.len());
@@ -152,6 +161,7 @@ fn serialize_rune_cell(
                 return Ok(());
             }
         }
+        _ => {}
     }
     let cql_val = to_scylla_value(v, typ).map_err(|e| SerializationError::new(*e))?;
     cql_val
@@ -1300,14 +1310,15 @@ mod tests {
     fn test_serialize_tuple_produces_same_bytes_as_native() {
         // Verify that serializing rune values produces the same bytes
         // as serializing native CqlValues for the same data
-        let rune_val = rune_tuple(vec![rune_int(42), rune_bool(true)]);
+        let rune_val = rune_tuple(vec![rune_int(42), rune_bool(true), rune_string("hello")]);
         let rune_params = RuneQueryParams::new(Some(&rune_val));
 
-        let native_vals: (i32, bool) = (42, true);
+        let native_vals: (i32, bool, &str) = (42, true, "hello");
 
         let cols = [
             col_spec("a", ColumnType::Native(NativeType::Int)),
             col_spec("b", ColumnType::Native(NativeType::Boolean)),
+            col_spec("c", ColumnType::Native(NativeType::Text)),
         ];
         let ctx = RowSerializationContext::from_specs(&cols);
 
