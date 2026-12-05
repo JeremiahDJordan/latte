@@ -508,15 +508,21 @@ impl Workload {
                     Err(LatteError::Database(boxed_err))
                         if matches!(boxed_err.0, DbErrorKind::CustomError(_)) =>
                     {
-                        state.operation_failed(function, duration);
                         match &self.context.validation_strategy {
                             ValidationStrategy::Retry => {
+                                // A retried cycle counts once, when it completes or runs out of
+                                // retries
+                                if current_retries_counter == retry_number {
+                                    state.operation_failed(function, duration);
+                                }
                                 current_err = *boxed_err;
                             }
                             ValidationStrategy::FailFast => {
-                                return Err(LatteError::Database(boxed_err))
+                                state.operation_failed(function, duration);
+                                return Err(LatteError::Database(boxed_err));
                             }
                             ValidationStrategy::Ignore => {
+                                state.operation_failed(function, duration);
                                 current_err = *boxed_err;
                                 is_ok = true;
                             }

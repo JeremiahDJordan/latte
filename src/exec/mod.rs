@@ -463,11 +463,13 @@ mod test {
 
     mod spawn_stream_test {
         use crate::config::{Interval, RetryInterval, ValidationStrategy};
+        use crate::error::LatteError;
         use crate::exec::cycle::BoundedCycleCounter;
         use crate::exec::progress::Progress;
         use crate::exec::workload::{FnRef, Program, Workload};
         use crate::exec::{spawn_stream, STATS_QUEUE_CAPACITY};
         use crate::scripting::context::Context;
+        use crate::scripting::db_error::DbErrorKind;
         use futures::channel::oneshot;
         use futures::StreamExt;
         use rune::Source;
@@ -478,33 +480,76 @@ mod test {
         use std::time::Duration;
 
         #[cfg(feature = "cql")]
-        fn test_context() -> Context {
+        fn test_context(retry_number: u64, validation_strategy: ValidationStrategy) -> Context {
             Context::new(
                 None,
                 501,
                 "dc".to_string(),
                 "rack".to_string(),
-                0,
-                RetryInterval::new("1,2").expect("failed to parse retry interval"),
-                ValidationStrategy::Ignore,
+                retry_number,
+                RetryInterval::new("1ms").expect("failed to parse retry interval"),
+                validation_strategy,
             )
         }
 
         #[cfg(all(feature = "alternator", not(feature = "cql")))]
-        fn test_context() -> Context {
+        fn test_context(retry_number: u64, validation_strategy: ValidationStrategy) -> Context {
             Context::new(
                 None,
-                0,
-                RetryInterval::new("1,2").expect("failed to parse retry interval"),
-                ValidationStrategy::Ignore,
+                retry_number,
+                RetryInterval::new("1ms").expect("failed to parse retry interval"),
+                validation_strategy,
                 0,
             )
         }
 
-        fn test_workload() -> Workload {
-            let source = Source::memory("pub async fn run(ctx, i) {}").unwrap();
+        fn script_workload(script: &str, context: Context) -> Workload {
+            let source = Source::memory(script).unwrap();
             let program = Program::new(source, HashMap::new()).unwrap();
-            Workload::new(test_context(), program, &[(FnRef::new("run"), 1.0)])
+            Workload::new(context, program, &[(FnRef::new("run"), 1.0)])
+        }
+
+        fn test_workload() -> Workload {
+            script_workload(
+                "pub async fn run(ctx, i) {}",
+                test_context(0, ValidationStrategy::Ignore),
+            )
+        }
+
+        /// A cycle retried for failed validation counts once: as failed when it runs out of
+        /// retries, as completed when an attempt passes.
+        #[tokio::test]
+        async fn retried_cycle_counts_once() {
+            let failing = script_workload(
+                "pub async fn run(ctx, i) { ctx.signal_failure(\"invalid\").await }",
+                test_context(2, ValidationStrategy::Retry),
+            );
+            let result = failing.run(0, std::time::Instant::now()).await;
+            assert!(matches!(
+                result,
+                Err(LatteError::Database(e)) if matches!(e.0, DbErrorKind::QueryRetriesExceeded(_))
+            ));
+            let stats = failing.take_stats(std::time::Instant::now());
+            assert_eq!(stats.session_stats.req_retry_count, 2);
+            assert_eq!(stats.function_stats[0].call_count, 1);
+            assert_eq!(stats.function_stats[0].error_count, 1);
+
+            let passing_on_retry = script_workload(
+                "pub async fn run(ctx, i) { \
+                     let attempt = ctx.data.get(\"attempt\").unwrap_or(0) + 1; \
+                     ctx.data.insert(\"attempt\", attempt); \
+                     if attempt < 2 { ctx.signal_failure(\"invalid\").await?; } \
+                 }",
+                test_context(2, ValidationStrategy::Retry),
+            );
+            passing_on_retry
+                .run(0, std::time::Instant::now())
+                .await
+                .unwrap();
+            let stats = passing_on_retry.take_stats(std::time::Instant::now());
+            assert_eq!(stats.session_stats.req_retry_count, 1);
+            assert_eq!(stats.function_stats[0].call_count, 1);
+            assert_eq!(stats.function_stats[0].error_count, 0);
         }
 
         /// A cycle sent before it is due is timed from when it starts; a late one from when it
