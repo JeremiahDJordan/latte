@@ -77,7 +77,8 @@ impl BoundedCycleCounter {
     }
 
     /// Returns the next cycle number or `None` if deadline or cycle count was exceeded.
-    pub fn next(&mut self) -> Option<i64> {
+    /// A cycle scheduled for after a time-based deadline is refused too.
+    pub fn next(&mut self, scheduled_time: Instant) -> Option<i64> {
         match self.duration {
             Interval::Count(count) => {
                 let result = self.cycle_counter.next();
@@ -88,7 +89,7 @@ impl BoundedCycleCounter {
                 }
             }
             Interval::Time(duration) => {
-                if Instant::now() < self.start_time + duration {
+                if Instant::now().max(scheduled_time) < self.start_time + duration {
                     let result = self.cycle_counter.next();
                     Some(self.cycle_number(result))
                 } else {
@@ -117,9 +118,22 @@ impl BoundedCycleCounter {
 
 #[cfg(test)]
 mod test {
-    use crate::exec::cycle::{CycleCounter, BATCH_SIZE};
+    use crate::config::Interval;
+    use crate::exec::cycle::{BoundedCycleCounter, CycleCounter, BATCH_SIZE};
     use itertools::Itertools;
     use std::collections::BTreeSet;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    pub fn cycle_scheduled_after_the_deadline_is_refused() {
+        let duration = Duration::from_secs(60);
+        let mut counter = BoundedCycleCounter::new(Interval::Time(duration), (0, i64::MAX));
+        assert!(counter.next(Instant::now()).is_some());
+        assert!(counter.next(Instant::now() + duration).is_none());
+
+        let mut ended = BoundedCycleCounter::new(Interval::Time(Duration::ZERO), (0, i64::MAX));
+        assert!(ended.next(Instant::now() - duration).is_none());
+    }
 
     #[test]
     pub fn cycle_counter_must_return_all_numbers() {

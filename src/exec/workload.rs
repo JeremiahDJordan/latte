@@ -463,6 +463,9 @@ impl Workload {
         let function = self.router.select(&mut rng);
         let mut current_retries_counter = 0;
         let mut end_time = Instant::now();
+        // The rate limiter sends a cycle up to a millisecond before it is due; such a cycle is
+        // timed from when it starts.
+        let start_time = scheduled_time.min(end_time);
         let mut is_ok = false;
         let retry_number = self.context.retry_number;
         // `retry_number` counts retries after the first attempt, like the per-query loops in scripting/*.
@@ -477,7 +480,7 @@ impl Workload {
                 let result = self.program.async_call(function, (context, cycle)).await;
                 end_time = Instant::now();
                 let mut state = self.state.try_lock().unwrap();
-                let duration = end_time - scheduled_time;
+                let duration = end_time - start_time;
 
                 match result {
                     Ok(_) => {

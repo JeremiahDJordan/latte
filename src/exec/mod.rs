@@ -88,6 +88,11 @@ impl SinusoidalIntervalStream {
     }
 }
 
+/// tokio's timer rounds deadlines up to whole milliseconds. A tick slept for right up to its time
+/// would be sent up to a millisecond late, and the delay counted in its cycle latency, so the
+/// stream sleeps until a millisecond before a tick and emits the ticks due within that millisecond.
+const TIMER_RESOLUTION: Duration = Duration::from_millis(1);
+
 impl Stream for SinusoidalIntervalStream {
     // NOTE: pass through the 'scheduled time' for further
     //       coordinated omission fixed latency calculations.
@@ -96,24 +101,17 @@ impl Stream for SinusoidalIntervalStream {
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         loop {
             let now = Instant::now();
-            let current_expected_tick = self.next_expected_tick;
-            if now >= self.next_expected_tick {
+            let tick = self.next_expected_tick;
+            if tick <= now + TIMER_RESOLUTION {
                 let interval_duration = self.next_interval_duration();
                 self.next_expected_tick += interval_duration;
-                return Poll::Ready(Some(current_expected_tick));
-            }
-            // NOTE: If we are behind, keep trying to emit ticks until we catch up
-            let interval_duration = self.next_interval_duration();
-            let next_tick = self.next_expected_tick + interval_duration;
-            if next_tick <= now {
-                self.next_expected_tick = next_tick;
-                return Poll::Ready(Some(current_expected_tick));
+                return Poll::Ready(Some(tick));
             }
             // NOTE: Reuse the pinned Sleep timer instead of spawning a new task per tick
-            let sleep_duration = self.next_expected_tick - now;
-            self.sleep
-                .as_mut()
-                .reset(tokio::time::Instant::now() + sleep_duration);
+            let wake_time = tokio::time::Instant::from_std(tick - TIMER_RESOLUTION);
+            if self.sleep.deadline() != wake_time {
+                self.sleep.as_mut().reset(wake_time);
+            }
             if self.sleep.as_mut().poll(cx).is_pending() {
                 return Poll::Pending;
             }
@@ -165,7 +163,11 @@ async fn run_stream(
     let sample_duration = sampling.period().unwrap_or(tokio::time::Duration::MAX);
 
     let stats_stream = stream
-        .map(|scheduled_time| iter_counter.next().map(|cycle| (cycle, scheduled_time)))
+        .map(|scheduled_time| {
+            iter_counter
+                .next(scheduled_time)
+                .map(|cycle| (cycle, scheduled_time))
+        })
         .take_while(|opt| ready(opt.is_some()))
         .map(|opt| {
             let (cycle, scheduled_time) = opt.unwrap();
@@ -474,6 +476,32 @@ mod test {
             Workload::new(test_context(), program, &[(FnRef::new("run"), 1.0)])
         }
 
+        /// A cycle sent before it is due is timed from when it starts; a late one from when it
+        /// was due.
+        #[tokio::test]
+        async fn cycle_is_timed_from_the_earlier_of_due_and_start() {
+            let workload = test_workload();
+            let second = Duration::from_secs(1);
+            workload
+                .run(0, std::time::Instant::now() + second)
+                .await
+                .unwrap();
+            workload
+                .run(1, std::time::Instant::now() - second)
+                .await
+                .unwrap();
+            let stats = workload.take_stats(std::time::Instant::now());
+            let latency = &stats.function_stats[0]
+                .call_latency
+                .distribution()
+                .histogram
+                .0;
+            assert_eq!(latency.len(), 2);
+            // A zero duration is recorded as 1 ns
+            assert!(latency.min() > 1 && latency.min() < second.as_nanos() as u64);
+            assert!(latency.max() >= second.as_nanos() as u64);
+        }
+
         /// A worker must keep issuing requests while the consumer does not read its stats,
         /// as long as they fit into the stats queue.
         /// With a single-slot queue all the workers stalled on any delay of the consumer.
@@ -522,7 +550,7 @@ mod test {
     }
 
     mod sinusoidal_interval_stream_test {
-        use crate::exec::SinusoidalIntervalStream;
+        use crate::exec::{SinusoidalIntervalStream, TIMER_RESOLUTION};
         use futures::StreamExt;
         use std::time::{Duration, Instant};
 
@@ -553,10 +581,12 @@ mod test {
         /// were not registered, the stream would hang forever.
         #[tokio::test]
         async fn waker_is_registered_correctly() {
-            let mut stream = SinusoidalIntervalStream::new(1000.0, 0.0, 0.0);
-            let tick = tokio::time::timeout(Duration::from_millis(100), stream.next()).await;
+            let mut stream = SinusoidalIntervalStream::new(10.0, 0.0, 0.0);
+            // In its own task, so that nothing else wakes the stream
+            let tick = tokio::spawn(async move { stream.next().await });
+            let tick = tokio::time::timeout(Duration::from_secs(1), tick).await;
             assert!(
-                tick.is_ok() && tick.unwrap().is_some(),
+                matches!(tick, Ok(Ok(Some(_)))),
                 "stream should emit a tick — waker may not be registered"
             );
         }
@@ -591,6 +621,22 @@ mod test {
                 elapsed < Duration::from_millis(8),
                 "catch-up took {elapsed:?}, expected near-instant"
             );
+        }
+
+        /// Ticks must come by the time they are due, not when the millisecond timer fires.
+        #[tokio::test]
+        async fn ticks_are_not_late() {
+            let mut stream = SinusoidalIntervalStream::new(2000.0, 0.0, 0.0);
+            let mut lags = Vec::new();
+            for _ in 0..200 {
+                let tick = stream.next().await.unwrap();
+                let now = Instant::now();
+                assert!(tick <= now + TIMER_RESOLUTION, "tick emitted too early");
+                lags.push(now.saturating_duration_since(tick));
+            }
+            lags.sort();
+            let median = lags[lags.len() / 2];
+            assert!(median < Duration::from_micros(100), "median lag {median:?}");
         }
 
         /// With zero amplitude, consecutive ticks should be uniformly spaced.
