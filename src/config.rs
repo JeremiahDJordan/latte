@@ -36,6 +36,15 @@ fn parse_f64(s: &str) -> Result<f64, String> {
     }
 }
 
+fn parse_rate(s: &str) -> Result<f64, String> {
+    let rate: f64 = s.parse().map_err(|_| format!("Invalid rate: {s}"))?;
+    if rate.is_finite() && rate > 0.0 {
+        Ok(rate)
+    } else {
+        Err("Rate must be a positive number".to_string())
+    }
+}
+
 /// Parse a single key-value pair
 pub(crate) fn parse_key_val<T, U>(s: &str) -> Result<(T, U), anyhow::Error>
 where
@@ -279,7 +288,7 @@ impl Display for WeightedFunction {
 pub struct RateConf {
     /// Number of cycles per second to execute.
     /// If not given, the load cycles will be executed as fast as possible.
-    #[clap(short('r'), long, value_name = "COUNT")]
+    #[clap(short('r'), long, value_name = "COUNT", value_parser = parse_rate)]
     pub rate: Option<f64>,
 
     /// Used to enable the 'sinusoidal' rate generation and defines
@@ -851,6 +860,15 @@ mod tests {
         #[test]
         fn empty_string_returns_none() {
             assert!(RetryInterval::new("").is_none());
+        }
+    }
+
+    #[test]
+    fn rate_must_be_positive() {
+        let parse = |rate: &str| RateConf::try_parse_from(["latte", &format!("--rate={rate}")]);
+        assert_eq!(parse("0.5").unwrap().rate, Some(0.5));
+        for rate in ["0", "-1", "inf", "NaN"] {
+            assert!(parse(rate).is_err(), "accepted {rate}");
         }
     }
 
