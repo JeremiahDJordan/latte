@@ -570,7 +570,10 @@ impl Recorder<'_> {
         // Write HDR histogram data
         if let Some(hdrh_writer) = self.hdrh_writer {
             if let Some(ref recorder) = current_sample_latency_recorder {
-                let interval_start_time = Duration::from_millis((sample.time_s * 1000.0) as u64);
+                // The log's base time is written before the workers are prepared
+                let start_offset = self.start_instant - hdrh_writer.base_time();
+                let interval_start_time =
+                    start_offset + Duration::from_millis((sample.time_s * 1000.0) as u64);
                 let interval_duration = Duration::from_millis((sample.duration_s * 1000.0) as u64);
                 for (fn_name, fn_latencies) in recorder.iter() {
                     hdrh_writer

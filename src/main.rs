@@ -3,7 +3,7 @@ use std::fs::File;
 use std::io::{stdout, Write};
 use std::path::{Path, PathBuf};
 use std::process::exit;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs};
 
 use clap::{CommandFactory, FromArgMatches};
@@ -31,7 +31,7 @@ use crate::exec::{par_execute, ExecutionOptions};
 use crate::report::{PathAndSummary, Report, RunConfigCmp};
 use crate::scripting::cluster_info::ClusterInfo;
 use crate::scripting::context::Context;
-use crate::stats::histogram::HistogramWriter;
+use crate::stats::histogram::{HdrLogWriter, HistogramWriter};
 use crate::stats::{BenchmarkCmp, BenchmarkStats, Recorder};
 use crate::version::{format_version_info_human, get_formatted_version_info};
 use exec::cycle::BoundedCycleCounter;
@@ -333,6 +333,7 @@ async fn run(conf: RunCommand) -> Result<()> {
             let non_blocking_writer = Box::new(non_blocking_writer);
             let serializer = Box::new(V2DeflateSerializer::new());
             let system_time_now = SystemTime::now();
+            let base_instant = Instant::now();
             let hdrh_writer = interval_log::IntervalLogWriterBuilder::new()
                 .add_comment(format!("[Logged with Latte {VERSION}]").as_str())
                 .with_start_time(system_time_now)
@@ -340,7 +341,11 @@ async fn run(conf: RunCommand) -> Result<()> {
                 .with_max_value_divisor(1000000.0) // ms
                 .begin_log_with(Box::leak(non_blocking_writer), Box::leak(serializer))
                 .unwrap();
-            let boxed_hdrh_writer: Box<dyn HistogramWriter + Send + Sync> = Box::new(hdrh_writer);
+            let boxed_hdrh_writer: Box<dyn HistogramWriter + Send + Sync> =
+                Box::new(HdrLogWriter {
+                    log: hdrh_writer,
+                    base_time: base_instant,
+                });
 
             par_execute(
                 "Running...",

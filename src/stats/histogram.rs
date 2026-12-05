@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose as base64_engine, Engine as _};
 use std::fmt;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use hdrhistogram::serialization::interval_log::{IntervalLogWriter, Tag};
 use hdrhistogram::serialization::{Serializer, V2DeflateSerializer};
@@ -76,6 +76,9 @@ impl<'de> Deserialize<'de> for SerializableHistogram {
 }
 
 pub trait HistogramWriter {
+    /// The time the interval start times are relative to.
+    fn base_time(&self) -> Instant;
+
     fn write_histogram(
         &mut self,
         histogram: &Histogram<u64>,
@@ -85,11 +88,21 @@ pub trait HistogramWriter {
     ) -> io::Result<()>;
 }
 
-impl<W, S> HistogramWriter for IntervalLogWriter<'_, '_, W, S>
+/// An HDR interval log with the base time written in its header.
+pub struct HdrLogWriter<W: io::Write + 'static, S: Serializer + 'static> {
+    pub log: IntervalLogWriter<'static, 'static, W, S>,
+    pub base_time: Instant,
+}
+
+impl<W, S> HistogramWriter for HdrLogWriter<W, S>
 where
     W: io::Write + Send + Sync + 'static,
     S: hdrhistogram::serialization::Serializer + 'static,
 {
+    fn base_time(&self) -> Instant {
+        self.base_time
+    }
+
     fn write_histogram(
         &mut self,
         histogram: &Histogram<u64>,
@@ -97,7 +110,8 @@ where
         interval_duration: Duration,
         tag: Tag,
     ) -> io::Result<()> {
-        self.write_histogram(histogram, interval_start_time, interval_duration, Some(tag))
+        self.log
+            .write_histogram(histogram, interval_start_time, interval_duration, Some(tag))
             .map_err(|e| io::Error::other(format!("Serialization error: {e:?}")))
     }
 }

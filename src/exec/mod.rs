@@ -327,6 +327,33 @@ pub async fn par_execute(
     let rate = exec_options.rate;
     let rate_sine_amplitude = exec_options.rate_sine_amplitude;
     let rate_sine_frequency = 1.0 / exec_options.rate_sine_period.as_secs_f64();
+    // Each worker gets its own channel: polling tokio's `ctrl_c()` in every worker takes a lock
+    // they all share. The listener starts before the workers are set up, so it doesn't miss a
+    // Ctrl-C pressed meanwhile.
+    let (interrupts, interrupted): (Vec<_>, Vec<_>) =
+        (0..thread_count).map(|_| oneshot::channel()).unzip();
+    let (interrupt_watcher, _interrupt_watcher) = async move {
+        if ctrl_c().await.is_err() {
+            // Without a listener the run can't be interrupted; dropping the senders would stop it.
+            std::future::pending::<()>().await;
+        }
+        for interrupt in interrupts {
+            let _ = interrupt.send(());
+        }
+    }
+    .remote_handle();
+    tokio::spawn(interrupt_watcher);
+
+    // The workers are prepared before the clock of the run starts, so that they all start together
+    let mut workers = Vec::with_capacity(thread_count);
+    for worker_id in 0..thread_count {
+        let mut worker = workload.clone()?;
+        worker
+            .prepare_worker(worker_id as u64, thread_count as u64)
+            .await?;
+        workers.push(worker);
+    }
+
     let progress = match exec_options.duration {
         Interval::Count(count) => Progress::with_count(name.to_string(), count),
         Interval::Time(duration) => Progress::with_duration(name.to_string(), duration),
@@ -348,28 +375,7 @@ pub async fn par_execute(
         keep_log,
         hdrh_writer,
     );
-    // Each worker gets its own channel: polling tokio's `ctrl_c()` in every worker takes a lock
-    // they all share. The listener starts before the workers are set up, so it doesn't miss a
-    // Ctrl-C pressed meanwhile.
-    let (interrupts, interrupted): (Vec<_>, Vec<_>) =
-        (0..thread_count).map(|_| oneshot::channel()).unzip();
-    let (interrupt_watcher, _interrupt_watcher) = async move {
-        if ctrl_c().await.is_err() {
-            // Without a listener the run can't be interrupted; dropping the senders would stop it.
-            std::future::pending::<()>().await;
-        }
-        for interrupt in interrupts {
-            let _ = interrupt.send(());
-        }
-    }
-    .remote_handle();
-    tokio::spawn(interrupt_watcher);
-
-    for (worker_id, interrupted) in interrupted.into_iter().enumerate() {
-        let mut worker = workload.clone()?;
-        worker
-            .prepare_worker(worker_id as u64, thread_count as u64)
-            .await?;
+    for (worker, interrupted) in workers.into_iter().zip(interrupted) {
         let s = spawn_stream(
             concurrency,
             rate.map(|r| r / (thread_count as f64)),
@@ -467,9 +473,10 @@ mod test {
         use crate::exec::cycle::BoundedCycleCounter;
         use crate::exec::progress::Progress;
         use crate::exec::workload::{FnRef, Program, Workload};
-        use crate::exec::{spawn_stream, STATS_QUEUE_CAPACITY};
+        use crate::exec::{par_execute, spawn_stream, ExecutionOptions, STATS_QUEUE_CAPACITY};
         use crate::scripting::context::Context;
         use crate::scripting::db_error::DbErrorKind;
+        use crate::stats::histogram::HistogramWriter;
         use futures::channel::oneshot;
         use futures::StreamExt;
         use rune::Source;
@@ -514,6 +521,74 @@ mod test {
                 "pub async fn run(ctx, i) {}",
                 test_context(0, ValidationStrategy::Ignore),
             )
+        }
+
+        struct TestHdrLog {
+            base_time: std::time::Instant,
+            interval_starts: Arc<std::sync::Mutex<Vec<Duration>>>,
+        }
+
+        impl HistogramWriter for TestHdrLog {
+            fn base_time(&self) -> std::time::Instant {
+                self.base_time
+            }
+
+            fn write_histogram(
+                &mut self,
+                _histogram: &hdrhistogram::Histogram<u64>,
+                interval_start_time: Duration,
+                _interval_duration: Duration,
+                _tag: hdrhistogram::serialization::interval_log::Tag,
+            ) -> std::io::Result<()> {
+                self.interval_starts
+                    .lock()
+                    .unwrap()
+                    .push(interval_start_time);
+                Ok(())
+            }
+        }
+
+        /// The clock of a run starts when all its workers are prepared.
+        #[tokio::test]
+        async fn run_is_timed_from_when_workers_are_prepared() {
+            // Two workers take 0.25 s each to prepare, longer than the run
+            let workload = script_workload(
+                "pub async fn prepare_worker(ctx) { \
+                     let start = ctx.elapsed_secs(); \
+                     while ctx.elapsed_secs() < start + 0.25 {} \
+                 } \
+                 pub async fn run(ctx, i) {}",
+                test_context(0, ValidationStrategy::Ignore),
+            );
+            let preparation = Duration::from_millis(500);
+            let options = ExecutionOptions {
+                duration: Interval::Time(Duration::from_millis(250)),
+                cycle_range: (0, i64::MAX),
+                rate: None,
+                rate_sine_amplitude: None,
+                rate_sine_period: Duration::from_secs(60),
+                threads: NonZeroUsize::new(2).unwrap(),
+                concurrency: NonZeroUsize::MIN,
+            };
+            let interval_starts = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut hdr_log: Option<Box<dyn HistogramWriter>> = Some(Box::new(TestHdrLog {
+                base_time: std::time::Instant::now(),
+                interval_starts: interval_starts.clone(),
+            }));
+            let stats = par_execute(
+                "test",
+                &options,
+                Interval::Unbounded,
+                workload,
+                false,
+                false,
+                &mut hdr_log,
+            )
+            .await
+            .unwrap();
+            assert!(stats.cycle_count > 0);
+            assert!(stats.elapsed_time_s < preparation.as_secs_f64());
+            assert!(interval_starts.lock().unwrap()[0] >= preparation);
         }
 
         /// A cycle retried for failed validation counts once: as failed when it runs out of
