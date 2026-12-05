@@ -65,21 +65,10 @@ fn serialize_rune_params(
     writer: &mut RowWriter<'_>,
 ) -> Result<(), SerializationError> {
     if let Ok(tuple) = value.borrow_ref::<OwnedTuple>() {
-        if tuple.len() != columns.len() {
-            return Err(SerializationError::new(CassError(
-                CassErrorKind::InvalidNumberOfQueryParams,
-            )));
-        }
-        for (v, col) in tuple.iter().zip(columns) {
-            serialize_rune_cell(v, col.typ(), writer)?;
-        }
-        return Ok(());
+        return serialize_positional_params(&tuple, columns, writer);
     }
     if let Ok(vec) = value.borrow_ref::<RuneVec>() {
-        for (v, col) in vec.iter().zip(columns) {
-            serialize_rune_cell(v, col.typ(), writer)?;
-        }
-        return Ok(());
+        return serialize_positional_params(&vec, columns, writer);
     }
     if let Ok(obj) = value.borrow_ref::<Object>() {
         for col in columns {
@@ -97,6 +86,22 @@ fn serialize_rune_params(
     Err(SerializationError::new(CassError(
         CassErrorKind::InvalidQueryParamsObject(value.type_info()),
     )))
+}
+
+fn serialize_positional_params(
+    values: &[Value],
+    columns: &[ColumnSpec<'_>],
+    writer: &mut RowWriter<'_>,
+) -> Result<(), SerializationError> {
+    if values.len() != columns.len() {
+        return Err(SerializationError::new(CassError(
+            CassErrorKind::InvalidNumberOfQueryParams,
+        )));
+    }
+    for (v, col) in values.iter().zip(columns) {
+        serialize_rune_cell(v, col.typ(), writer)?;
+    }
+    Ok(())
 }
 
 /// Serializes one named parameter; a missing key binds as an empty value.
@@ -1235,6 +1240,17 @@ mod tests {
         ];
         let buf = do_serialize(&params, &cols);
         assert!(!buf.is_empty());
+    }
+
+    #[test]
+    fn test_serialize_vec_wrong_count_errors() {
+        let val = rune_vec(vec![rune_int(1), rune_int(2), rune_int(3)]);
+        let params = RuneQueryParams::new(Some(&val));
+        let cols = [
+            col_spec("a", ColumnType::Native(NativeType::Int)),
+            col_spec("b", ColumnType::Native(NativeType::Int)),
+        ];
+        let _err = do_serialize_err(&params, &cols);
     }
 
     #[test]
