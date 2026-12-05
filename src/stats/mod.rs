@@ -470,6 +470,7 @@ pub struct Recorder<'a> {
     log: Vec<Sample>,
     rate_limit: Option<f64>,
     concurrency_limit: NonZeroUsize,
+    thread_count: NonZeroUsize,
     keep_log: bool,
     hdrh_writer: &'a mut Option<Box<dyn HistogramWriter>>,
 }
@@ -481,6 +482,7 @@ impl Recorder<'_> {
     pub fn start(
         rate_limit: Option<f64>,
         concurrency_limit: NonZeroUsize,
+        thread_count: NonZeroUsize,
         keep_log: bool,
         hdrh_writer: &mut Option<Box<dyn HistogramWriter>>,
     ) -> Recorder<'_> {
@@ -496,6 +498,7 @@ impl Recorder<'_> {
             log: Vec::new(),
             rate_limit,
             concurrency_limit,
+            thread_count,
             cycle_count: 0,
             request_count: 0,
             request_retry_count: 0,
@@ -601,7 +604,7 @@ impl Recorder<'_> {
             .end_cpu_time
             .duration_since(self.start_cpu_time)
             .as_secs_f64();
-        let cpu_util = 100.0 * cpu_time_s / elapsed_time_s / num_cpus::get() as f64;
+        let cpu_util = 100.0 * cpu_time_s / elapsed_time_s / self.thread_count.get() as f64;
 
         let cycle_throughput = self.throughput_meter.throughput();
         let cycle_throughput_ratio = self.rate_limit.map(|r| 100.0 * cycle_throughput.value / r);
@@ -671,6 +674,27 @@ impl Recorder<'_> {
 #[cfg(test)]
 mod test {
     use crate::stats::{ln_gamma, regularized_incomplete_beta, students_t_cdf, t_test, Mean};
+
+    /// CPU utilisation is relative to latte's worker threads, not to all cores of the machine.
+    #[test]
+    fn cpu_utilisation_is_per_thread() {
+        for threads in [1, 3] {
+            let mut no_writer = None;
+            let recorder = super::Recorder::start(
+                None,
+                std::num::NonZeroUsize::MIN,
+                std::num::NonZeroUsize::new(threads).unwrap(),
+                false,
+                &mut no_writer,
+            );
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_millis(10) {}
+            let stats = recorder.finish(Default::default(), Default::default());
+            let per_thread = 100.0 * stats.cpu_time_s / stats.elapsed_time_s / threads as f64;
+            assert!(per_thread > 0.0);
+            assert!((stats.cpu_util - per_thread).abs() < 1e-9 * per_thread);
+        }
+    }
 
     fn sample_benchmark_stats() -> super::BenchmarkStats {
         use super::latency::LatencyDistributionRecorder;

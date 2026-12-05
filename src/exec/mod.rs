@@ -341,7 +341,13 @@ pub async fn par_execute(
     let progress = Arc::new(StatusLine::with_options(progress, progress_opts));
     let deadline = BoundedCycleCounter::new(exec_options.duration, exec_options.cycle_range);
     let mut streams = Vec::with_capacity(thread_count);
-    let mut stats = Recorder::start(rate, concurrency, keep_log, hdrh_writer);
+    let mut stats = Recorder::start(
+        rate,
+        concurrency,
+        exec_options.threads,
+        keep_log,
+        hdrh_writer,
+    );
     // Each worker gets its own channel: polling tokio's `ctrl_c()` in every worker takes a lock
     // they all share. The listener starts before the workers are set up, so it doesn't miss a
     // Ctrl-C pressed meanwhile.
