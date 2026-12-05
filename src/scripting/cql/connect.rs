@@ -6,6 +6,8 @@ use openssl::ssl::{SslContextBuilder, SslFiletype, SslMethod, SslVerifyMode};
 use scylla::client::session::{OpenSsl010Config, TlsContext};
 use scylla::client::{PoolSize, SelfIdentity};
 use scylla::policies::load_balancing::DefaultPolicy;
+use scylla::policies::retry::FallthroughRetryPolicy;
+use std::sync::Arc;
 
 use scylla::client::execution_profile::ExecutionProfile;
 use scylla::client::session_builder::SessionBuilder;
@@ -65,6 +67,8 @@ pub async fn connect(conf: &ConnectionConf, client_id: &str) -> Result<Context, 
         .serial_consistency(Some(conf.db.serial_consistency.serial_consistency()))
         .load_balancing_policy(policy_builder.build())
         .request_timeout(Some(conf.request_timeout))
+        // Requests are retried, and the retries counted, by latte itself.
+        .retry_policy(Arc::new(FallthroughRetryPolicy))
         .build();
 
     let mut session_builder = SessionBuilder::new()
