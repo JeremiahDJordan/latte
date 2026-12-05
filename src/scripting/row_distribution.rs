@@ -737,7 +737,7 @@ async fn _init_partition_row_distribution_preset(
     }
     // NOTE: sort partition groups in the size descending order to minimize the cumulative
     // computation cost for determining the stress_idx-partition_idx relations.
-    partition_groups.sort_by(|a, b| (b.n_rows_per_group).cmp(&(a.n_rows_per_group)));
+    partition_groups.sort_by_key(|group| std::cmp::Reverse(group.n_rows_per_group));
     let mut row_distribution_preset = RowDistributionPreset::new(partition_groups);
     // NOTE: generate row distributions only after the partition groups are finished with changes
     row_distribution_preset.generate_row_distributions();
