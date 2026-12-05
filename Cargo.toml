@@ -60,7 +60,7 @@ thiserror = "2.0.0"
 # NOTE: Using tokio_unstable + enable_alt_timer() to work around the timer performance
 #       regression in 1.45+. See: https://github.com/tokio-rs/tokio/issues/7744
 #       Alt timer PR: https://github.com/tokio-rs/tokio/pull/7467
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "parking_lot", "signal"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "parking_lot", "signal", "sync"] }
 tokio-stream = "0.1"
 tracing = "0.1"
 tracing-appender = "0.2"

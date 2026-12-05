@@ -1,7 +1,6 @@
 //! Implementation of the main benchmarking loop
 
 use futures::channel::mpsc::{channel, Receiver, Sender};
-use futures::channel::oneshot;
 use futures::{pin_mut, Future, FutureExt, SinkExt, Stream, StreamExt};
 use itertools::Itertools;
 use pin_project::pin_project;
@@ -15,6 +14,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::signal::ctrl_c;
+use tokio::sync::oneshot;
 
 use crate::error::{LatteError, Result};
 use crate::stats::histogram::HistogramWriter;
@@ -477,7 +477,6 @@ mod test {
         use crate::scripting::context::Context;
         use crate::scripting::db_error::DbErrorKind;
         use crate::stats::histogram::HistogramWriter;
-        use futures::channel::oneshot;
         use futures::StreamExt;
         use rune::Source;
         use status_line::StatusLine;
@@ -485,6 +484,7 @@ mod test {
         use std::num::NonZeroUsize;
         use std::sync::Arc;
         use std::time::Duration;
+        use tokio::sync::oneshot;
 
         #[cfg(feature = "cql")]
         fn test_context(retry_number: u64, validation_strategy: ValidationStrategy) -> Context {
