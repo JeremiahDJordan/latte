@@ -370,11 +370,11 @@ pub fn join(collection: &[Value], separator: &str) -> VmResult<String> {
     let mut result = String::new();
     let mut first = true;
     for v in collection {
-        let v = vm_try!(v.clone().into_string());
+        let v = vm_try!(v.borrow_string_ref());
         if !first {
             result.push_str(separator);
         }
-        result.push_str(v.as_str());
+        result.push_str(&v);
         first = false;
     }
     VmResult::Ok(result)
@@ -986,6 +986,17 @@ mod test {
         assert!(call("7, 1000, 101, 40").is_err());
         assert!(call("7, 1000, 64, 19").is_err());
         assert!(call("7, 1000, 64, 91").is_err());
+    }
+
+    #[test]
+    fn join_takes_shared_strings() {
+        let value = call_latte_function(
+            "join",
+            r#"{ let words = [String::from("a")]; [latte::hash_select(0, words), latte::hash_select(1, words)] }, "-""#,
+        )
+        .expect("failed to call");
+        let joined: String = rune::from_value(value).expect("not a string");
+        assert_eq!("a-a", joined);
     }
 
     #[test]
