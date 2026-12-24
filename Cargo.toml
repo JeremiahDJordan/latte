@@ -48,8 +48,8 @@ regex = "1.5"
 rune = "0.14.2"
 rust_decimal = "1.36"
 rust-embed = "8"
-# A fork with native protocol v5 and TRIE_FORMAT=1; see https://github.com/JeremiahDJordan/scylla-rust-driver/tree/cep57-b3
-scylla = { git = "https://github.com/JeremiahDJordan/scylla-rust-driver", rev = "7ae562b18d7173649334544a8ebb59da9a67384e", features = ["openssl-010", "chrono-04"], optional = true }
+# A fork with native protocol v5 and TRIE_FORMAT=1; see https://github.com/JeremiahDJordan/scylla-rust-driver/tree/cep57-b4-sai-vector
+scylla = { git = "https://github.com/JeremiahDJordan/scylla-rust-driver", rev = "fd6df8e19f002aadd2630be177faa33dc0dc534e", features = ["openssl-010", "chrono-04"], optional = true }
 search_path = "0.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
