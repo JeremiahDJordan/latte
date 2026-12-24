@@ -537,8 +537,9 @@ impl Context {
                                     ))
                                 })?;
                         }
-                        Err(_) => {
-                            break; // Exit the loop if row_result is invalid
+                        Err(e) => {
+                            self.stats.try_lock().unwrap().discard_request();
+                            return Err(e.into());
                         }
                     }
                 }
