@@ -629,6 +629,10 @@ impl Display for RunConfigCmp<'_> {
             self.line("Protocol version", "", |conf| {
                 conf.connection.db.protocol_version.to_string()
             }),
+            #[cfg(feature = "cql")]
+            self.line("Trie format", "", |conf| {
+                conf.connection.db.trie_format.to_string()
+            }),
             self.line("Concurrency", "req", |conf| {
                 Quantity::from(conf.concurrency)
             }),

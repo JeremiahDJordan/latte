@@ -3607,7 +3607,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 [[package]]
 name = "scylla"
 version = "1.10.0"
-source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=0e09c082f226c5707f7dd87e4e4a0706905be497#0e09c082f226c5707f7dd87e4e4a0706905be497"
+source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=7ae562b18d7173649334544a8ebb59da9a67384e#7ae562b18d7173649334544a8ebb59da9a67384e"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -3636,7 +3636,7 @@ dependencies = [
 [[package]]
 name = "scylla-cql"
 version = "3.0.0"
-source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=0e09c082f226c5707f7dd87e4e4a0706905be497#0e09c082f226c5707f7dd87e4e4a0706905be497"
+source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=7ae562b18d7173649334544a8ebb59da9a67384e#7ae562b18d7173649334544a8ebb59da9a67384e"
 dependencies = [
  "bytes",
  "crc32fast",
@@ -3654,7 +3654,7 @@ dependencies = [
 [[package]]
 name = "scylla-cql-core"
 version = "1.10.0"
-source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=0e09c082f226c5707f7dd87e4e4a0706905be497#0e09c082f226c5707f7dd87e4e4a0706905be497"
+source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=7ae562b18d7173649334544a8ebb59da9a67384e#7ae562b18d7173649334544a8ebb59da9a67384e"
 dependencies = [
  "bytes",
  "chrono",
@@ -3666,7 +3666,7 @@ dependencies = [
 [[package]]
 name = "scylla-macros"
 version = "1.10.0"
-source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=0e09c082f226c5707f7dd87e4e4a0706905be497#0e09c082f226c5707f7dd87e4e4a0706905be497"
+source = "git+https://github.com/JeremiahDJordan/scylla-rust-driver?rev=7ae562b18d7173649334544a8ebb59da9a67384e#7ae562b18d7173649334544a8ebb59da9a67384e"
 dependencies = [
  "darling",
  "proc-macro2",

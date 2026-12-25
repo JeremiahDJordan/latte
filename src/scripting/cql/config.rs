@@ -75,6 +75,21 @@ pub struct DbConnectionConf {
     #[serde(default)]
     #[clap(long("protocol-version"), value_enum, default_value = "4")]
     pub protocol_version: ProtocolVersion,
+
+    /// Let nodes that support it answer with TRIE_ROWS (TRIE_FORMAT=1); requires protocol version 5
+    #[serde(default)]
+    #[clap(long("trie-format"))]
+    pub trie_format: bool,
+}
+
+impl DbConnectionConf {
+    /// Whether the driver negotiates TRIE_FORMAT=1.
+    pub fn trie_format_enabled(&self) -> Result<bool, String> {
+        if self.trie_format && self.protocol_version != ProtocolVersion::V5 {
+            return Err("--trie-format requires --protocol-version 5".to_string());
+        }
+        Ok(self.trie_format)
+    }
 }
 
 /// Native protocol version of the connections.
@@ -340,6 +355,19 @@ mod tests {
         assert_eq!(conf.shard_aware_port_range, PortRange::default());
         assert!(!conf.tcp_reuse_address);
         assert_eq!(conf.protocol_version, ProtocolVersion::V4);
+        assert!(!conf.trie_format);
+    }
+
+    #[test]
+    fn trie_format_requires_protocol_v5() {
+        let enabled =
+            |args: &[&str]| DbConnectionConf::parse_from(args.iter()).trie_format_enabled();
+        assert_eq!(enabled(&["latte", "--protocol-version", "5"]), Ok(false));
+        assert_eq!(
+            enabled(&["latte", "--protocol-version", "5", "--trie-format"]),
+            Ok(true)
+        );
+        assert!(enabled(&["latte", "--trie-format"]).is_err());
     }
 
     #[test]

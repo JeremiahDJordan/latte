@@ -71,6 +71,10 @@ pub async fn connect(conf: &ConnectionConf, client_id: &str) -> Result<Context, 
         .retry_policy(Arc::new(FallthroughRetryPolicy))
         .build();
 
+    let trie_format_enabled = conf
+        .db
+        .trie_format_enabled()
+        .map_err(|e| CassError(CassErrorKind::Error(e)))?;
     let mut session_builder = SessionBuilder::new()
         .known_nodes(&conf.addresses)
         .pool_size(PoolSize::PerShard(conf.db.count))
@@ -86,6 +90,7 @@ pub async fn connect(conf: &ConnectionConf, client_id: &str) -> Result<Context, 
                 .with_client_id(client_id.to_string()),
         )
         .protocol_version(conf.db.protocol_version.policy())
+        .trie_format_enabled(trie_format_enabled)
         .default_execution_profile_handle(profile.into_handle());
     let port_range = conf
         .db
