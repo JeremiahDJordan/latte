@@ -284,6 +284,36 @@ impl Display for WeightedFunction {
     }
 }
 
+/// When the cycles of a run with a fixed rate are started
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]
+pub enum Pacing {
+    /// Each cycle at its own time, by a nanosecond timer.
+    #[cfg(target_os = "linux")]
+    Precise,
+    /// All cycles due within the next millisecond at once, as tokio's timer has a resolution of 1 ms.
+    /// The server gets a burst every millisecond, which distorts latencies at low and medium rates.
+    Batched,
+}
+
+impl Pacing {
+    /// Of reports written before there was a choice
+    fn batched() -> Self {
+        Pacing::Batched
+    }
+}
+
+impl Default for Pacing {
+    #[cfg(target_os = "linux")]
+    fn default() -> Self {
+        Pacing::Precise
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn default() -> Self {
+        Pacing::Batched
+    }
+}
+
 #[derive(Parser, Debug, Serialize, Deserialize)]
 pub struct RateConf {
     /// Number of cycles per second to execute.
@@ -311,6 +341,11 @@ pub struct RateConf {
         value_parser = parse_duration,
     )]
     pub rate_sine_period: Duration,
+
+    /// When the cycles of a run with a fixed rate are started.
+    #[clap(long, env = "LATTE_PACING", value_enum, default_value_t)]
+    #[serde(default = "Pacing::batched")]
+    pub pacing: Pacing,
 }
 
 #[derive(Parser, Debug, Serialize, Deserialize)]
@@ -870,6 +905,15 @@ mod tests {
         for rate in ["0", "-1", "inf", "NaN"] {
             assert!(parse(rate).is_err(), "accepted {rate}");
         }
+    }
+
+    #[test]
+    fn pacing_of_old_reports_is_batched() {
+        let conf = RateConf::try_parse_from(["latte", "--rate=10"]).unwrap();
+        let mut json = serde_json::to_value(&conf).unwrap();
+        json.as_object_mut().unwrap().remove("pacing");
+        let conf: RateConf = serde_json::from_value(json).unwrap();
+        assert_eq!(conf.pacing, Pacing::Batched);
     }
 
     #[cfg(feature = "alternator")]

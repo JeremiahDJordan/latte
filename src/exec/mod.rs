@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use tokio::signal::ctrl_c;
 use tokio::sync::oneshot;
 
+use crate::config::Pacing;
 use crate::error::{LatteError, Result};
 use crate::stats::histogram::HistogramWriter;
 use crate::{
@@ -66,12 +67,91 @@ struct SinusoidalIntervalStream {
     tick_iterator: InfiniteSinusoidalIterator,
     next_expected_tick: Instant,
     sleep: Pin<Box<tokio::time::Sleep>>,
+    /// Set with precise pacing, which doesn't use `sleep`
+    #[cfg(target_os = "linux")]
+    precise: Option<PreciseTimer>,
+}
+
+/// A CLOCK_MONOTONIC timerfd in tokio's reactor: nanosecond deadlines, unlike tokio's 1 ms timer.
+#[cfg(target_os = "linux")]
+struct PreciseTimer {
+    fd: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
+    armed: Option<Instant>,
+}
+
+#[cfg(target_os = "linux")]
+impl PreciseTimer {
+    fn new() -> Self {
+        use std::os::fd::FromRawFd;
+        let raw = unsafe {
+            libc::timerfd_create(
+                libc::CLOCK_MONOTONIC,
+                libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
+            )
+        };
+        assert!(raw >= 0, "timerfd_create failed");
+        let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+        PreciseTimer {
+            // SAFETY: the OwnedFd is valid and stays in the AsyncFd until it is dropped.
+            fd: unsafe { tokio::io::unix::AsyncFd::register(fd) }.expect("timerfd not registered"),
+            armed: None,
+        }
+    }
+
+    /// Ready once `at` has passed, with the waker registered otherwise.
+    fn poll_until(&mut self, at: Instant, cx: &mut Context<'_>) -> Poll<()> {
+        use std::os::fd::AsRawFd;
+        loop {
+            let now = Instant::now();
+            if at <= now {
+                return Poll::Ready(());
+            }
+            if self.armed != Some(at) {
+                let left = at - now;
+                let spec = libc::itimerspec {
+                    it_interval: libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: 0,
+                    },
+                    it_value: libc::timespec {
+                        tv_sec: left.as_secs() as _,
+                        tv_nsec: left.subsec_nanos().max(1) as _,
+                    },
+                };
+                let rc = unsafe {
+                    libc::timerfd_settime(
+                        self.fd.get_ref().as_raw_fd(),
+                        0,
+                        &spec,
+                        std::ptr::null_mut(),
+                    )
+                };
+                assert!(rc == 0, "timerfd_settime failed");
+                self.armed = Some(at);
+            }
+            match self.fd.poll_read_ready(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(guard) => {
+                    let mut buf = 0u64;
+                    unsafe {
+                        libc::read(
+                            self.fd.get_ref().as_raw_fd(),
+                            &mut buf as *mut u64 as *mut libc::c_void,
+                            8,
+                        )
+                    };
+                    guard.expect("timerfd readiness").clear_ready();
+                    self.armed = None;
+                }
+            }
+        }
+    }
 }
 
 impl Unpin for SinusoidalIntervalStream {}
 
 impl SinusoidalIntervalStream {
-    fn new(rate: f64, amplitude: f64, frequency: f64) -> Self {
+    fn new(rate: f64, amplitude: f64, frequency: f64, pacing: Pacing) -> Self {
         let tick_iterator = InfiniteSinusoidalIterator::new(rate, amplitude, frequency);
         let now = Instant::now();
         let initial_duration = tokio::time::Duration::from_secs_f64(1.0 / rate);
@@ -79,6 +159,8 @@ impl SinusoidalIntervalStream {
             tick_iterator,
             next_expected_tick: now + initial_duration,
             sleep: Box::pin(tokio::time::sleep(initial_duration)),
+            #[cfg(target_os = "linux")]
+            precise: (pacing == Pacing::Precise).then(PreciseTimer::new),
         }
     }
 
@@ -100,6 +182,18 @@ impl Stream for SinusoidalIntervalStream {
     type Item = Instant;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        #[cfg(target_os = "linux")]
+        {
+            let tick = self.next_expected_tick;
+            if let Some(timer) = self.precise.as_mut() {
+                if timer.poll_until(tick, cx).is_pending() {
+                    return Poll::Pending;
+                }
+                let interval_duration = self.next_interval_duration();
+                self.next_expected_tick += interval_duration;
+                return Poll::Ready(Some(tick));
+            }
+        }
         loop {
             let now = Instant::now();
             let tick = self.next_expected_tick;
@@ -128,8 +222,9 @@ fn sinusoidal_interval_stream(
     rate: f64,
     amplitude: f64,
     frequency: f64,
+    pacing: Pacing,
 ) -> impl Stream<Item = Instant> {
-    SinusoidalIntervalStream::new(rate, amplitude, frequency)
+    SinusoidalIntervalStream::new(rate, amplitude, frequency, pacing)
 }
 
 /// Number of workload statistics samples a worker may have queued for the consumer.
@@ -215,6 +310,7 @@ fn spawn_stream(
     rate: Option<f64>,
     rate_sine_amplitude: Option<f64>, // Enables the sine wave if set
     rate_sine_frequency: f64,
+    pacing: Pacing,
     sampling: Interval,
     workload: Workload,
     iter_counter: BoundedCycleCounter,
@@ -232,6 +328,7 @@ fn spawn_stream(
                     rate,
                     rate_sine_amplitude.unwrap_or(0.0) * rate, // transform to absolute value
                     rate_sine_frequency,
+                    pacing,
                 );
                 run_stream(
                     stream,
@@ -291,6 +388,8 @@ pub struct ExecutionOptions {
     pub rate_sine_amplitude: Option<f64>,
     /// Rate sine wave period
     pub rate_sine_period: Duration,
+    /// When cycles are started if there is a rate
+    pub pacing: Pacing,
     /// Number of parallel threads of execution
     pub threads: NonZeroUsize,
     /// Number of outstanding async requests per each thread
@@ -381,6 +480,7 @@ pub async fn par_execute(
             rate.map(|r| r / (thread_count as f64)),
             rate_sine_amplitude,
             rate_sine_frequency,
+            exec_options.pacing,
             sampling,
             worker,
             deadline.share(),
@@ -468,7 +568,7 @@ mod test {
     }
 
     mod spawn_stream_test {
-        use crate::config::{Interval, RetryInterval, ValidationStrategy};
+        use crate::config::{Interval, Pacing, RetryInterval, ValidationStrategy};
         use crate::error::LatteError;
         use crate::exec::cycle::BoundedCycleCounter;
         use crate::exec::progress::Progress;
@@ -567,6 +667,7 @@ mod test {
                 rate: None,
                 rate_sine_amplitude: None,
                 rate_sine_period: Duration::from_secs(60),
+                pacing: Pacing::default(),
                 threads: NonZeroUsize::new(2).unwrap(),
                 concurrency: NonZeroUsize::MIN,
             };
@@ -667,6 +768,7 @@ mod test {
                 Some(0.1),
                 None,
                 0.0,
+                Pacing::default(),
                 Interval::Count(10),
                 test_workload(),
                 BoundedCycleCounter::new(Interval::Count(10), (0, i64::MAX)),
@@ -702,6 +804,7 @@ mod test {
                 None,
                 None,
                 0.0,
+                Pacing::default(),
                 Interval::Count(sample_size),
                 test_workload(),
                 BoundedCycleCounter::new(Interval::Count(cycles), (0, i64::MAX)),
@@ -731,30 +834,34 @@ mod test {
     }
 
     mod sinusoidal_interval_stream_test {
+        use crate::config::Pacing;
         use crate::exec::{SinusoidalIntervalStream, TIMER_RESOLUTION};
+        use clap::ValueEnum;
         use futures::StreamExt;
         use std::time::{Duration, Instant};
 
         /// The stream must emit ticks at approximately the requested rate.
         #[tokio::test]
         async fn emits_ticks_at_expected_rate() {
-            let rate = 5000.0; // 5000 ops/sec → 0.2ms per tick
-            let mut stream = SinusoidalIntervalStream::new(rate, 0.0, 0.0);
-            let mut count = 0u32;
-            let run_for = Duration::from_millis(50);
-            let deadline = Instant::now() + run_for;
-            while Instant::now() < deadline {
-                tokio::select! {
-                    biased;
-                    Some(_) = stream.next() => { count += 1; }
-                    _ = tokio::time::sleep(run_for) => { break; }
+            for pacing in Pacing::value_variants() {
+                let rate = 5000.0; // 5000 ops/sec → 0.2ms per tick
+                let mut stream = SinusoidalIntervalStream::new(rate, 0.0, 0.0, *pacing);
+                let mut count = 0u32;
+                let run_for = Duration::from_millis(50);
+                let deadline = Instant::now() + run_for;
+                while Instant::now() < deadline {
+                    tokio::select! {
+                        biased;
+                        Some(_) = stream.next() => { count += 1; }
+                        _ = tokio::time::sleep(run_for) => { break; }
+                    }
                 }
+                // At 5000 Hz over 50ms, expect ~250 ticks. Wide tolerance for CI.
+                assert!(
+                    (150..=350).contains(&count),
+                    "expected ~250 ticks at 5000 Hz over 50ms, got {count}"
+                );
             }
-            // At 5000 Hz over 50ms, expect ~250 ticks. Wide tolerance for CI.
-            assert!(
-                (150..=350).contains(&count),
-                "expected ~250 ticks at 5000 Hz over 50ms, got {count}"
-            );
         }
 
         /// The waker must be properly registered via Sleep::poll(cx) so that
@@ -762,108 +869,130 @@ mod test {
         /// were not registered, the stream would hang forever.
         #[tokio::test]
         async fn waker_is_registered_correctly() {
-            let mut stream = SinusoidalIntervalStream::new(10.0, 0.0, 0.0);
-            // In its own task, so that nothing else wakes the stream
-            let tick = tokio::spawn(async move { stream.next().await });
-            let tick = tokio::time::timeout(Duration::from_secs(1), tick).await;
-            assert!(
-                matches!(tick, Ok(Ok(Some(_)))),
-                "stream should emit a tick — waker may not be registered"
-            );
+            for pacing in Pacing::value_variants() {
+                let mut stream = SinusoidalIntervalStream::new(10.0, 0.0, 0.0, *pacing);
+                // In its own task, so that nothing else wakes the stream
+                let tick = tokio::spawn(async move { stream.next().await });
+                let tick = tokio::time::timeout(Duration::from_secs(1), tick).await;
+                assert!(
+                    matches!(tick, Ok(Ok(Some(_)))),
+                    "stream should emit a tick — waker may not be registered"
+                );
+            }
         }
 
         /// When the consumer is slower than the producer, accumulated ticks
         /// must be emitted rapidly without sleeping (catch-up behavior).
         #[tokio::test]
         async fn catches_up_after_delay() {
-            let rate = 2000.0; // 0.5ms per tick
-            let mut stream = SinusoidalIntervalStream::new(rate, 0.0, 0.0);
-            // Consume first tick
-            let _ = stream.next().await;
-            // Simulate a slow consumer: sleep 10ms → ~20 ticks accumulate
-            tokio::time::sleep(Duration::from_millis(10)).await;
-            // Rapidly consume — catch-up ticks should arrive without delay
-            let start = Instant::now();
-            let mut catchup = 0u32;
-            for _ in 0..30 {
-                tokio::select! {
-                    biased;
-                    Some(_) = stream.next() => { catchup += 1; }
-                    _ = tokio::time::sleep(Duration::from_millis(2)) => { break; }
+            for pacing in Pacing::value_variants() {
+                let rate = 2000.0; // 0.5ms per tick
+                let mut stream = SinusoidalIntervalStream::new(rate, 0.0, 0.0, *pacing);
+                // Consume first tick
+                let _ = stream.next().await;
+                // Simulate a slow consumer: sleep 10ms → ~20 ticks accumulate
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                // Rapidly consume — catch-up ticks should arrive without delay
+                let start = Instant::now();
+                let mut catchup = 0u32;
+                for _ in 0..30 {
+                    tokio::select! {
+                        biased;
+                        Some(_) = stream.next() => { catchup += 1; }
+                        _ = tokio::time::sleep(Duration::from_millis(2)) => { break; }
+                    }
                 }
+                let elapsed = start.elapsed();
+                assert!(
+                    catchup >= 10,
+                    "expected at least 10 catch-up ticks after 10ms pause at 2kHz, got {catchup}"
+                );
+                // The burst should arrive much faster than the nominal rate
+                assert!(
+                    elapsed < Duration::from_millis(8),
+                    "catch-up took {elapsed:?}, expected near-instant"
+                );
             }
-            let elapsed = start.elapsed();
-            assert!(
-                catchup >= 10,
-                "expected at least 10 catch-up ticks after 10ms pause at 2kHz, got {catchup}"
-            );
-            // The burst should arrive much faster than the nominal rate
-            assert!(
-                elapsed < Duration::from_millis(8),
-                "catch-up took {elapsed:?}, expected near-instant"
-            );
         }
 
         /// Ticks must come by the time they are due, not when the millisecond timer fires.
         #[tokio::test]
         async fn ticks_are_not_late() {
-            let mut stream = SinusoidalIntervalStream::new(2000.0, 0.0, 0.0);
-            let mut lags = Vec::new();
-            for _ in 0..200 {
-                let tick = stream.next().await.unwrap();
-                let now = Instant::now();
-                assert!(tick <= now + TIMER_RESOLUTION, "tick emitted too early");
-                lags.push(now.saturating_duration_since(tick));
+            for pacing in Pacing::value_variants() {
+                let mut stream = SinusoidalIntervalStream::new(2000.0, 0.0, 0.0, *pacing);
+                let mut lags = Vec::new();
+                for _ in 0..200 {
+                    let tick = stream.next().await.unwrap();
+                    let now = Instant::now();
+                    assert!(tick <= now + TIMER_RESOLUTION, "tick emitted too early");
+                    lags.push(now.saturating_duration_since(tick));
+                }
+                lags.sort();
+                let median = lags[lags.len() / 2];
+                // Sleeping up to the tick makes the median lag about 0.7 ms
+                assert!(median < Duration::from_micros(300), "median lag {median:?}");
             }
-            lags.sort();
-            let median = lags[lags.len() / 2];
-            // Sleeping up to the tick makes the median lag about 0.7 ms
-            assert!(median < Duration::from_micros(300), "median lag {median:?}");
         }
 
         /// With zero amplitude, consecutive ticks should be uniformly spaced.
         #[tokio::test]
         async fn constant_rate_produces_uniform_ticks() {
-            let rate = 2000.0; // 0.5ms per tick
-            let mut stream = SinusoidalIntervalStream::new(rate, 0.0, 0.0);
-            let mut timestamps = Vec::new();
-            for _ in 0..20 {
-                if let Some(tick_time) = stream.next().await {
-                    timestamps.push(tick_time);
+            for pacing in Pacing::value_variants() {
+                let rate = 2000.0; // 0.5ms per tick
+                let mut stream = SinusoidalIntervalStream::new(rate, 0.0, 0.0, *pacing);
+                let mut timestamps = Vec::new();
+                for _ in 0..20 {
+                    if let Some(tick_time) = stream.next().await {
+                        timestamps.push(tick_time);
+                    }
                 }
-            }
-            let expected = Duration::from_micros(500);
-            for pair in timestamps.windows(2) {
-                let interval = pair[1].duration_since(pair[0]);
-                let diff = interval.abs_diff(expected);
-                assert!(
-                    diff < Duration::from_micros(200),
-                    "tick interval {interval:?} deviates too much from expected {expected:?}"
-                );
+                let expected = Duration::from_micros(500);
+                for pair in timestamps.windows(2) {
+                    let interval = pair[1].duration_since(pair[0]);
+                    let diff = interval.abs_diff(expected);
+                    assert!(
+                        diff < Duration::from_micros(200),
+                        "tick interval {interval:?} deviates too much from expected {expected:?}"
+                    );
+                }
             }
         }
 
         /// With sinusoidal amplitude, tick intervals should visibly vary.
         #[tokio::test]
         async fn sinusoidal_amplitude_varies_tick_rate() {
-            // rate=1000, amplitude=500 → oscillates between 500 and 1500 Hz
-            let mut stream = SinusoidalIntervalStream::new(1000.0, 500.0, 2.0);
-            let mut timestamps = Vec::new();
-            for _ in 0..50 {
-                if let Some(t) = stream.next().await {
-                    timestamps.push(t);
+            for pacing in Pacing::value_variants() {
+                // rate=1000, amplitude=500 → oscillates between 500 and 1500 Hz
+                let mut stream = SinusoidalIntervalStream::new(1000.0, 500.0, 2.0, *pacing);
+                let mut timestamps = Vec::new();
+                // More than half a period, so that a stall can't hide the change
+                for _ in 0..300 {
+                    if let Some(t) = stream.next().await {
+                        timestamps.push(t);
+                    }
                 }
+                let intervals: Vec<Duration> = timestamps
+                    .windows(2)
+                    .map(|w| w[1].duration_since(w[0]))
+                    .collect();
+                let min = intervals.iter().min().unwrap();
+                let max = intervals.iter().max().unwrap();
+                assert!(
+                    *max > *min + Duration::from_micros(100),
+                    "expected varying tick intervals with amplitude, but min={min:?} max={max:?}"
+                );
             }
-            let intervals: Vec<Duration> = timestamps
-                .windows(2)
-                .map(|w| w[1].duration_since(w[0]))
-                .collect();
-            let min = intervals.iter().min().unwrap();
-            let max = intervals.iter().max().unwrap();
-            assert!(
-                *max > *min + Duration::from_micros(100),
-                "expected varying tick intervals with amplitude, but min={min:?} max={max:?}"
-            );
+        }
+
+        /// With precise pacing no tick comes before its time.
+        #[cfg(target_os = "linux")]
+        #[tokio::test]
+        async fn precise_ticks_are_not_early() {
+            let mut stream = SinusoidalIntervalStream::new(2000.0, 0.0, 0.0, Pacing::Precise);
+            for _ in 0..200 {
+                let tick = stream.next().await.unwrap();
+                assert!(tick <= Instant::now(), "tick emitted too early");
+            }
         }
     }
 }

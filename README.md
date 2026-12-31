@@ -151,6 +151,7 @@ Latte uses three key options to control how much load is generated:
 | `--threads` (`-t`) | 1 | Number of worker threads |
 | `--concurrency` (`-p`) | 128 | Max concurrent async requests **per thread** |
 | `--rate` (`-r`) | unlimited | Target number of cycles per second (total) |
+| `--pacing` | `precise` (Linux), `batched` (other systems) | When the cycles of a run with `--rate` are started |
 
 Without `--rate`, Latte fires requests as fast as possible, bounded only by the total
 parallelism which equals `threads × concurrency`. With the defaults this means up to
@@ -176,6 +177,11 @@ would be sufficient. But if your average latency is 50 ms, you'd need 500 slots 
 
 When in doubt, increase `--concurrency` (or add threads) until the measured throughput
 matches your `--rate` target.
+
+With `--pacing precise` each cycle starts at its own time. `--pacing batched` starts all cycles due
+within the next millisecond at once, as versions without this option did. The server then gets a
+burst every millisecond, which distorts latencies at low and medium rates, so don't compare
+latencies measured with different pacings. The `LATTE_PACING` environment variable sets it too.
 
 ### Many Connections per Client
 
